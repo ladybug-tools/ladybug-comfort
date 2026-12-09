@@ -387,7 +387,7 @@ def utci_mtx(
         w_speed = None
         if air_speed_mtx is not None and os.path.isfile(air_speed_mtx):
             a_speed = load_matrix(air_speed_mtx)
-            w_speed = a_speed * 2
+            w_speed = a_speed * 1.5
         if w_speed is None and wind_speed_json is not None \
                 and os.path.isfile(wind_speed_json):
             with open(wind_speed_json) as json_file:
