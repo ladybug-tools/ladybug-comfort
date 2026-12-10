@@ -360,3 +360,68 @@ def test_epw_heating_cooling_partition():
             heat_hr, comf_hr, cool_hr):
         if -20 < t < 50:
             assert h + c + cl == 1, (t, rh, h, c, cl)
+
+
+def test_evaluate_shade():
+    """Test the evaluate_shade method."""
+    # single-point checks with Polyline2D (balance_temperature=None)
+    poly_hot = PolygonPMV(PsychrometricChart(30, 50))
+    shd_poly = poly_hot.shade_line()
+    assert poly_hot.evaluate_shade(shd_poly, [200], [1]) == [1]
+    assert poly_hot.evaluate_shade(shd_poly, [0], [1]) == [0]
+    assert poly_hot.evaluate_shade(shd_poly, [200], [0]) == [0]
+    poly_cold = PolygonPMV(PsychrometricChart(10, 50))
+    assert poly_cold.evaluate_shade(poly_cold.shade_line(), [200], [1]) == [0]
+
+    # single-point checks with LineSegment2D (balance_temperature=12.8)
+    poly_mid = PolygonPMV(PsychrometricChart(15, 50))
+    shd_seg = poly_mid.shade_line(12.8)
+    assert poly_mid.evaluate_shade(shd_seg, [200], [1]) == [1]
+    assert poly_cold.evaluate_shade(poly_cold.shade_line(12.8), [200], [1]) == [0]
+
+    # single-point check above humid_ratio_upper: left of shade_line should be 0
+    pmv_par = PMVParameter(humid_ratio_upper=0.008, humid_ratio_lower=0.005)
+    poly_above_left = PolygonPMV(
+        PsychrometricChart(15, 90), comfort_parameter=pmv_par)
+    assert poly_above_left.evaluate_shade(
+        poly_above_left.shade_line(), [200], [1]) == [0]
+    poly_above_right = PolygonPMV(
+        PsychrometricChart(25, 60), comfort_parameter=pmv_par)
+    assert poly_above_right.evaluate_shade(
+        poly_above_right.shade_line(), [200], [1]) == [1]
+
+    # annual EPW checks with both Polyline2D and LineSegment2D
+    epw = EPW('./tests/epw/chicago.epw')
+    psych_chart = PsychrometricChart(epw.dry_bulb_temperature, epw.relative_humidity)
+    poly_obj = PolygonPMV(psych_chart)
+    cool_vals = poly_obj.evaluate_polygon(poly_obj.active_cooling_polygon())
+    comf_vals = poly_obj.merged_comfort_values
+    inht_vals = poly_obj.evaluate_polygon(poly_obj.internal_heat_polygon(12.8))
+    comb_vals = [1 if (c == 1 or cl == 1 or ih == 1) else 0
+                 for c, cl, ih in zip(comf_vals, cool_vals, inht_vals)]
+    comb_coll = poly_obj.create_collection(comb_vals, 'Combined')
+
+    shd_none_vals = poly_obj.evaluate_shade(
+        poly_obj.shade_line(), epw.global_horizontal_radiation, comb_coll)
+    shd_bal_vals = poly_obj.evaluate_shade(
+        poly_obj.shade_line(12.8), epw.global_horizontal_radiation, comb_coll)
+    assert 0 < sum(shd_none_vals) < sum(shd_bal_vals) < 8760
+    for rad, comb, sn, sb in zip(
+            epw.global_horizontal_radiation, comb_vals, shd_none_vals, shd_bal_vals):
+        if rad == 0 or comb == 0:
+            assert sn == 0 and sb == 0
+        if sn == 1:
+            assert sb == 1
+
+    # test subset AnalysisPeriod chart with annual irradiance
+    from ladybug.analysisperiod import AnalysisPeriod
+    july = AnalysisPeriod(7, 1, 0, 7, 31, 23)
+    july_db = epw.dry_bulb_temperature.filter_by_analysis_period(july)
+    july_rh = epw.relative_humidity.filter_by_analysis_period(july)
+    july_chart = PsychrometricChart(july_db, july_rh)
+    july_poly = PolygonPMV(july_chart)
+    july_comf = july_poly.merged_comfort_data
+    july_shd = july_poly.evaluate_shade(
+        july_poly.shade_line(12.8), epw.global_horizontal_radiation, july_comf)
+    assert len(july_shd) == len(july_db)
+    assert 0 < sum(july_shd) < len(july_db)
