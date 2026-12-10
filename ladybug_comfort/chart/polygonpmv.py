@@ -990,6 +990,78 @@ class PolygonPMV(object):
         max_delta = max(deltas) if len(deltas) != 0 else 20
         return value_list, max_delta
 
+    def evaluate_shade(self, shade_line, incident_irradiance, combined_strategy_data):
+        """Evaluate whether psychrometric chart data points are helped by shade.
+
+        Args:
+            shade_line: A LineSegment2D or Polyline2D representing the line above
+                which shade is needed (typically obtained from the shade_line
+                method on this class).
+            incident_irradiance: An annual hourly continuous data collection of
+                irradiance (or radiation) in W/m2 (or Wh/m2) that aligns with the data
+                points on the psychrometric chart.
+            combined_strategy_data: A data collection of 0/1 values aligned with
+                the psychrometric chart data points indicating whether points lie
+                within the comfort or passive/active strategy regions.
+
+        Returns:
+            A list of 0 and 1 values for whether data points are helped by shade.
+            These can be passed to the create_collection method on this class to
+            get a data collection for the time helped by shade.
+        """
+        assert isinstance(shade_line, (LineSegment2D, Polyline2D)), \
+            'Expected LineSegment2D or Polyline2D for shade_line. Got {}.'.format(
+                type(shade_line))
+
+        psy = self._psychrometric_chart
+        pts = psy.data_points
+        if len(pts) == 1:
+            rad = incident_irradiance[0] if isinstance(
+                incident_irradiance, (list, tuple, BaseCollection)) \
+                else incident_irradiance
+            strat = combined_strategy_data[0] if isinstance(
+                combined_strategy_data, (list, tuple, BaseCollection)) \
+                else combined_strategy_data
+            rad_vals = (rad,)
+            strat_vals = (strat,)
+        else:
+            time_ind = self._check_hourly(incident_irradiance, 'Shade')
+            assert isinstance(combined_strategy_data, BaseCollection), \
+                'combined_strategy_data must be a DataCollection. Got {}.'.format(
+                    type(combined_strategy_data))
+            assert len(combined_strategy_data) == len(pts), \
+                'combined_strategy_data length ({}) must match psychrometric chart ' \
+                'data points ({}).'.format(len(combined_strategy_data), len(pts))
+            rad_vals = (incident_irradiance[hr] for hr in time_ind)
+            strat_vals = combined_strategy_data.values
+
+        # evaluate whether each point has sun, is in strategy data, and right of line
+        min_x, max_x = shade_line.min.x, shade_line.max.x
+        min_y, max_y = shade_line.min.y, shade_line.max.y
+        verts = shade_line.vertices
+        bot_x = min(verts, key=lambda v: v.y).x
+        top_x = max(verts, key=lambda v: v.y).x
+        vec = Vector2D(1, 0)
+
+        value_list = []
+        for rad, strat, pt in zip(rad_vals, strat_vals, pts):
+            if rad > 0 and strat == 1:
+                if pt.x <= min_x:
+                    val = 0
+                elif pt.x > max_x:
+                    val = 1
+                elif pt.y > max_y:
+                    val = 1 if pt.x > top_x else 0
+                elif pt.y < min_y:
+                    val = 1 if pt.x > bot_x else 0
+                else:
+                    res = shade_line.intersect_line_ray(Ray2D(pt, vec))
+                    val = 1 if not res else 0
+            else:
+                val = 0
+            value_list.append(val)
+        return value_list
+
     def comfort_polylines(self, polygon_index):
         """Get the left and right Polyline2D that define a PMV polygon comfort range.
 
