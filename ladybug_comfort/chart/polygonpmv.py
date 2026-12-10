@@ -485,19 +485,12 @@ class PolygonPMV(object):
 
         # get the vertical line at the balance point
         if psy.min_temperature <= bal:  # the whole polygon fits on the chart
-            hr_e = humid_ratio_from_db_rh(balance_temperature, 100, psy.average_pressure)
-            hr_y = psy.hr_y_value(hr_e)
-            hr_y = hr_y if hr_y < comf_poly[0][0].y else comf_poly[0][0].y
-            left1 = Point2D(bal_x, hr_y)
-            left2 = Point2D(bal_x, comf_poly[0][-1].y)
+            left_lin, _ = self._balance_vertical_line(
+                balance_temperature, bal_x, comf_poly)
         else:
             _, min_tc = self._x_to_t(psy.base_point.x)
-            hr_e = humid_ratio_from_db_rh(min_tc, 100, psy.average_pressure)
-            hr_y = psy.hr_y_value(hr_e)
-            hr_y = hr_y if hr_y < comf_poly[0][0].y else comf_poly[0][0].y
-            left1 = Point2D(psy.base_point.x, hr_y)
-            left2 = Point2D(psy.base_point.x, comf_poly[0][-1].y)
-        left_lin = LineSegment2D.from_end_points(left1, left2)
+            left_lin, _ = self._balance_vertical_line(
+                min_tc, psy.base_point.x, comf_poly)
 
         # get the bottom line and the line bordering the comfort polygon
         bot_lin = LineSegment2D.from_end_points(left_lin.p2, comf_poly[0][-1])
@@ -656,14 +649,178 @@ class PolygonPMV(object):
                 directly to the occupant, who is not inside of a building.
         """
         psy = self._psychrometric_chart
+        comf_poly = self.merged_comfort_polygon
+        if self.is_comfort_too_cold:
+            return None
+        if balance_temperature is None:
+            return comf_poly[0].reverse()
+
         # check to be sure the shade line fits on the chart
         self._balance_check(balance_temperature)
-        comf_poly = self.merged_comfort_polygon
         bal = balance_temperature if not psy.use_ip else \
             self.TEMP_TYPE.to_unit([balance_temperature], 'F', 'C')[0]
         bal_x = psy.t_x_value(bal)
-        if self.is_comfort_too_cold or comf_poly[0][0].x < bal_x:
+        if comf_poly[0][0].x < bal_x or bal < psy.min_temperature:
             return None
+
+        # get the vertical line at the balance temperature
+        left_lin, _ = self._balance_vertical_line(
+            balance_temperature, bal_x, comf_poly)
+        if left_lin.p1.y <= left_lin.p2.y:
+            return None
+        return left_lin
+
+    def active_heating_polygon(self, balance_temperature=None):
+        """Get a tuple of Polyline2D and LineSegment2D for an active heating polygon.
+
+        This will be None if the polygon does not fit on the chart.
+
+        Args:
+            balance_temperature: The balance temperature of the building in Celsius when
+                accounting for all internal heat. Must be greater or equal to 5 C.
+                If None, it will be assumed that the actively-heated space has no
+                internal heat gains and all active heating will be evaluated
+                from the coldest comfort temperature. (Default: None).
+        """
+        psy = self._psychrometric_chart
+        pres = psy.average_pressure
+        comf_poly = self.merged_comfort_polygon
+        if self.is_comfort_too_cold:
+            return None
+
+        # check the balance temperature if specified
+        bal_x = None
+        if balance_temperature is not None:
+            self._balance_check(balance_temperature)
+            bal = balance_temperature if not psy.use_ip else \
+                self.TEMP_TYPE.to_unit([balance_temperature], 'F', 'C')[0]
+            if psy.min_temperature >= bal:
+                return None
+            bal_x = psy.t_x_value(bal)
+
+        # get the polyline or line segment for the right of the polygon
+        if balance_temperature is None or comf_poly[0][0].x < bal_x:
+            right = comf_poly[0].reverse()
+            r_bot, r_top = right[0], right[-1]
+            need_connect = comf_poly[0][0].y != self.left_comfort_line[-1].y
+        else:  # there is a single vertical line for the right of the polygon
+            bal_lin, need_connect = self._balance_vertical_line(
+                balance_temperature, bal_x, comf_poly)
+            if bal_lin.p1.y <= bal_lin.p2.y:
+                return None
+            right = bal_lin.flip()
+            r_bot, r_top = right.p1, right.p2
+        heat_lines = [right]
+
+        # create the connector line to the saturation line if needed
+        min_t, min_x = psy.min_temperature, psy.base_point.x
+        min_t_c = min_t if not psy.use_ip else \
+            self.TEMP_TYPE.to_unit([min_t], 'C', 'F')[0]
+        need_sat = True
+        if need_connect:
+            sat_r_pt = self._intersect_saturation(r_top.y)
+            if sat_r_pt is None:  # we don't make it to the saturation line
+                need_sat = False
+                sat_r_pt = Point2D(min_x, r_top.y)
+                heat_lines.append(LineSegment2D.from_end_points(r_top, sat_r_pt))
+            elif r_top.distance_to_point(sat_r_pt) > 1e-6:
+                heat_lines.append(LineSegment2D.from_end_points(r_top, sat_r_pt))
+        else:
+            sat_r_pt = r_top
+
+        # create the left line and saturation line if needed
+        if need_sat:
+            hr_l = humid_ratio_from_db_rh(min_t_c, 100, pres)
+            min_hr = self._comfort_par.humid_ratio_lower
+            if hr_l > min_hr:  # left line exists
+                l_pt = Point2D(min_x, psy.hr_y_value(hr_l))
+                left = LineSegment2D.from_end_points(l_pt, Point2D(min_x, r_bot.y))
+            else:  # left line does not exist; intersect bottom with saturation line
+                left = None
+                l_pt = self._intersect_saturation(r_bot.y)
+            if sat_r_pt.distance_to_point(l_pt) > 1e-6:
+                heat_lines.append(self._saturation_polyline(sat_r_pt, l_pt))
+            if left is not None:
+                heat_lines.append(left)
+        else:
+            l_pt = Point2D(min_x, r_top.y)
+            heat_lines.append(
+                LineSegment2D.from_end_points(l_pt, Point2D(min_x, r_bot.y)))
+
+        # create the bottom line
+        l_bot = heat_lines[-1].p2 if isinstance(heat_lines[-1], LineSegment2D) \
+            else heat_lines[-1][-1]
+        heat_lines.append(LineSegment2D.from_end_points(l_bot, r_bot))
+        return tuple(heat_lines)
+
+    def active_cooling_polygon(self):
+        """Get a tuple of Polyline2D and LineSegment2D for an active cooling polygon.
+
+        This will be None if the polygon does not fit on the chart.
+        """
+        if self.is_comfort_too_hot:
+            return None
+
+        psy = self._psychrometric_chart
+        comf_poly = self.merged_comfort_polygon
+        max_chart_y = psy.hr_y_value(psy.max_humidity_ratio)
+        if comf_poly[2][0].y >= max_chart_y:
+            return None
+
+        # get the left side bordering the comfort polygon (top to bottom)
+        left = comf_poly[2].reverse()
+        if left[0].y > max_chart_y:  # clip to chart max humidity ratio if needed
+            left_x = psy.base_point.x - 100 * psy.x_dim
+            ray = Ray2D(Point2D(left_x, max_chart_y), Vector2D(1, 0))
+            left = self._intersect_top(comf_poly[2], ray).reverse()
+
+        # get the bottom and right lines up to the chart border
+        bot_y = left[-1].y
+        right_pt_top = psy.chart_border.vertices[3]
+        bot_right_pt = Point2D(right_pt_top.x, bot_y)
+        bottom = LineSegment2D.from_end_points(left[-1], bot_right_pt)
+        right = LineSegment2D.from_end_points(bot_right_pt, right_pt_top)
+        cool_lines = [left, bottom, right]
+
+        # close straight across if comfort polygon already reaches top of chart
+        sat_top_pt = psy.saturation_line[-1]
+        if left[0].y >= max_chart_y - 1e-6:
+            cool_lines.append(LineSegment2D.from_end_points(right_pt_top, left[0]))
+            return tuple(cool_lines)
+
+        # add the top chart border if the chart is capped by max_humidity_ratio
+        if sat_top_pt.x < right_pt_top.x - 1e-6:
+            cool_lines.append(LineSegment2D.from_end_points(right_pt_top, sat_top_pt))
+
+        # check if humid_ratio_upper is affecting the comfort polygon
+        hr_upper = self._comfort_par.humid_ratio_upper
+        max_hr_y = psy.hr_y_value(hr_upper)
+        if hr_upper != 1 and max_hr_y < self.right_comfort_line[-1].y:
+            if len(comf_poly) == 5 and comf_poly[3].p2.x >= psy.base_point.x:
+                sat_left_pt = comf_poly[3].p2
+                hr_line = comf_poly[3].flip()
+            else:
+                sat_pt = self._intersect_saturation(max_hr_y)
+                sat_left_pt = sat_pt if sat_pt is not None \
+                    else Point2D(psy.base_point.x, max_hr_y)
+                hr_line = LineSegment2D.from_end_points(sat_left_pt, left[0])
+
+            # add the saturation line (and left chart border if needed)
+            if sat_left_pt.x <= psy.base_point.x + 1e-6:
+                sat_bot_pt = psy.saturation_line[0]
+                if sat_top_pt.x - sat_bot_pt.x > 1e-6:
+                    cool_lines.append(self._saturation_polyline(sat_top_pt, sat_bot_pt))
+                if sat_bot_pt.y > max_hr_y + 1e-6:
+                    cool_lines.append(
+                        LineSegment2D.from_end_points(sat_bot_pt, sat_left_pt))
+            elif sat_top_pt.x - sat_left_pt.x > 1e-6:
+                cool_lines.append(self._saturation_polyline(sat_top_pt, sat_left_pt))
+            cool_lines.append(hr_line)
+        else:
+            if sat_top_pt.x - left[0].x > 1e-6:
+                cool_lines.append(self._saturation_polyline(sat_top_pt, left[0]))
+
+        return tuple(cool_lines)
 
     def evaluate_polygon(self, polygon, tolerance=0.01):
         """Evaluate a strategy polygon in relation to the data points of the chart.
@@ -1048,6 +1205,55 @@ class PolygonPMV(object):
             return tuple(int(hr * t_step) for hr in a_per.hoys)
         else:
             return tuple(int(dt.hoy * t_step) for dt in coll.datetimes)
+
+    def _balance_vertical_line(self, temp_c, x_val, comf_poly):
+        """Get a vertical LineSegment2D from top to bottom at a balance temperature."""
+        psy = self._psychrometric_chart
+        hr_e = humid_ratio_from_db_rh(temp_c, 100, psy.average_pressure)
+        hr_y = psy.hr_y_value(hr_e)
+        need_connect = hr_y >= comf_poly[0][0].y
+        hr_y = hr_y if not need_connect else comf_poly[0][0].y
+        p_top = Point2D(x_val, hr_y)
+        p_bot = Point2D(x_val, comf_poly[0][-1].y)
+        return LineSegment2D.from_end_points(p_top, p_bot), need_connect
+
+    def _intersect_saturation(self, y_val):
+        """Intersect a horizontal line at y_val with the chart's saturation line.
+
+        Returns None if y_val is at or below the bottom of the saturation line.
+        """
+        psy = self._psychrometric_chart
+        sat_line = psy.saturation_line
+        if y_val <= sat_line[0].y + 1e-9:
+            return None
+        if y_val >= sat_line[-1].y - 1e-9:
+            if y_val <= sat_line[-1].y + 1e-9:
+                return sat_line[-1]
+            hr = self._y_to_hr(y_val)
+            sat_int_c = db_temp_from_rh_hr(100, hr, psy.average_pressure)
+            sat_int = sat_int_c if not psy.use_ip else \
+                self.TEMP_TYPE.to_unit([sat_int_c], 'F', 'C')[0]
+            return Point2D(psy.t_x_value(sat_int), y_val)
+        left_x = psy.base_point.x - 100 * psy.x_dim
+        ray = Ray2D(Point2D(left_x, y_val), Vector2D(1, 0))
+        ints = sat_line.intersect_line_ray(ray)
+        return ints[0] if ints else None
+
+    def _saturation_polyline(self, pt1, pt2):
+        """Get a Polyline2D along the saturation curve between two points."""
+        psy = self._psychrometric_chart
+        sat_pts = psy.saturation_line.vertices
+        min_x, max_x = (pt1.x, pt2.x) if pt1.x < pt2.x else (pt2.x, pt1.x)
+        tol = 0.05 * psy.x_dim
+        mid_pts = [pt for pt in sat_pts if min_x + tol < pt.x < max_x - tol]
+        if len(mid_pts) == 0:
+            x_mid = (pt1.x + pt2.x) / 2
+            t_mid, t_mid_c = self._x_to_t(x_mid)
+            hr_mid = humid_ratio_from_db_rh(t_mid_c, 100, psy.average_pressure)
+            mid_pts = [Point2D(psy.t_x_value(t_mid), psy.hr_y_value(hr_mid))]
+        if pt1.x > pt2.x:
+            mid_pts.reverse()
+        return Polyline2D([pt1] + mid_pts + [pt2], interpolated=True)
 
     @staticmethod
     def _balance_check(balance_temperature):
