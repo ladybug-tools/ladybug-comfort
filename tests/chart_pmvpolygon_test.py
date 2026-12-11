@@ -373,11 +373,31 @@ def test_evaluate_shade():
     poly_cold = PolygonPMV(PsychrometricChart(10, 50))
     assert poly_cold.evaluate_shade(poly_cold.shade_line(), [200], [1]) == [0]
 
-    # single-point checks with LineSegment2D (balance_temperature=12.8)
+    # inside comfort: small irradiance does not push past comfort right edge
+    poly_comf = PolygonPMV(PsychrometricChart(24, 50))
+    shd_comf = poly_comf.shade_line()
+    assert poly_comf.evaluate_shade(shd_comf, [10], [1]) == [0]
+    assert poly_comf.evaluate_shade(shd_comf, [200], [1]) == [1]
+    assert poly_comf.evaluate_shade(
+        shd_comf, [10], [1], solar_heat_capacity=5) == [1]
+    assert poly_comf.evaluate_shade(
+        shd_comf, [10], [1], time_constant=20, solar_heat_capacity=20) == [1]
+
+    # single-point checks with LineSegment2D and balance_temperature=12.8
     poly_mid = PolygonPMV(PsychrometricChart(15, 50))
     shd_seg = poly_mid.shade_line(12.8)
-    assert poly_mid.evaluate_shade(shd_seg, [200], [1]) == [1]
-    assert poly_cold.evaluate_shade(poly_cold.shade_line(12.8), [200], [1]) == [0]
+    assert poly_mid.evaluate_shade(
+        shd_seg, [10], [1], balance_temperature=12.8) == [0]
+    assert poly_mid.evaluate_shade(
+        shd_seg, [50], [1], balance_temperature=12.8) == [1]
+    assert poly_cold.evaluate_shade(
+        poly_cold.shade_line(12.8), [200], [1], balance_temperature=12.8) == [0]
+
+    # IP chart check
+    poly_ip = PolygonPMV(PsychrometricChart(
+        24, 50, min_temperature=0, max_temperature=120, use_ip=True))
+    assert poly_ip.evaluate_shade(poly_ip.shade_line(), [10], [1]) == [0]
+    assert poly_ip.evaluate_shade(poly_ip.shade_line(), [200], [1]) == [1]
 
     # single-point check above humid_ratio_upper: left of shade_line should be 0
     pmv_par = PMVParameter(humid_ratio_upper=0.008, humid_ratio_lower=0.005)
@@ -404,11 +424,14 @@ def test_evaluate_shade():
     shd_none_vals = poly_obj.evaluate_shade(
         poly_obj.shade_line(), epw.global_horizontal_radiation, comb_coll)
     shd_bal_vals = poly_obj.evaluate_shade(
-        poly_obj.shade_line(12.8), epw.global_horizontal_radiation, comb_coll)
-    assert 0 < sum(shd_none_vals) < sum(shd_bal_vals) < 8760
-    for rad, comb, sn, sb in zip(
-            epw.global_horizontal_radiation, comb_vals, shd_none_vals, shd_bal_vals):
-        if rad == 0 or comb == 0:
+        poly_obj.shade_line(12.8), epw.global_horizontal_radiation, comb_coll,
+        balance_temperature=12.8)
+    shd_high_cap = poly_obj.evaluate_shade(
+        poly_obj.shade_line(), epw.global_horizontal_radiation, comb_coll,
+        solar_heat_capacity=500)
+    assert 0 < sum(shd_high_cap) < sum(shd_none_vals) < sum(shd_bal_vals) < 8760
+    for comb, sn, sb in zip(comb_vals, shd_none_vals, shd_bal_vals):
+        if comb == 0:
             assert sn == 0 and sb == 0
         if sn == 1:
             assert sb == 1
@@ -422,6 +445,7 @@ def test_evaluate_shade():
     july_poly = PolygonPMV(july_chart)
     july_comf = july_poly.merged_comfort_data
     july_shd = july_poly.evaluate_shade(
-        july_poly.shade_line(12.8), epw.global_horizontal_radiation, july_comf)
+        july_poly.shade_line(12.8), epw.global_horizontal_radiation, july_comf,
+        balance_temperature=12.8)
     assert len(july_shd) == len(july_db)
     assert 0 < sum(july_shd) < len(july_db)
