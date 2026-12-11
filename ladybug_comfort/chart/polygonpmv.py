@@ -990,7 +990,9 @@ class PolygonPMV(object):
         max_delta = max(deltas) if len(deltas) != 0 else 20
         return value_list, max_delta
 
-    def evaluate_shade(self, shade_line, incident_irradiance, combined_strategy_data):
+    def evaluate_shade(self, shade_line, incident_irradiance, combined_strategy_data,
+                       solar_heat_capacity=50, time_constant=8,
+                       balance_temperature=None):
         """Evaluate whether psychrometric chart data points are helped by shade.
 
         Args:
@@ -1003,6 +1005,19 @@ class PolygonPMV(object):
             combined_strategy_data: A data collection of 0/1 values aligned with
                 the psychrometric chart data points indicating whether points lie
                 within the comfort or passive/active strategy regions.
+            solar_heat_capacity: A number representing the amount of outdoor solar flux
+                (W/m2) that is needed to raise the temperature of a theoretical building
+                by 1 degree Celsius. The lower this number, the more efficiently the
+                space is able to absorb solar heat. (Default: 50 W/m2).
+            time_constant: A number that represents the number of hours that a
+                theoretical building can passively maintain its temperature. This
+                is used to determine how many hours of accumulated solar heat can
+                drive the space past the comfort polygon. (Default: 8).
+            balance_temperature: The balance temperature of the building in Celsius when
+                accounting for all internal heat. Must be greater or equal to 5 C.
+                If None, it will be assumed that the space has no internal heat gains
+                when checking if solar heat pushes conditions past the right side of
+                the comfort polygon. (Default: None).
 
         Returns:
             A list of 0 and 1 values for whether data points are helped by shade.
@@ -1015,48 +1030,81 @@ class PolygonPMV(object):
 
         psy = self._psychrometric_chart
         pts = psy.data_points
-        if len(pts) == 1:
+        comf_poly = self.merged_comfort_polygon
+        left_comf, right_comf = comf_poly[0], comf_poly[2]
+
+        # check the building balance temperature
+        bal_x = None
+        if balance_temperature is not None:
+            bal_temp = 5 if balance_temperature < 5 else balance_temperature
+            bal = bal_temp if not psy.use_ip else \
+                self.TEMP_TYPE.to_unit([bal_temp], 'F', 'C')[0]
+            bal_x = psy.t_x_value(bal)
+
+        # validate irradiance and combined strategy inputs
+        is_single = len(pts) == 1
+        if is_single:
             rad = incident_irradiance[0] if isinstance(
                 incident_irradiance, (list, tuple, BaseCollection)) \
                 else incident_irradiance
             strat = combined_strategy_data[0] if isinstance(
                 combined_strategy_data, (list, tuple, BaseCollection)) \
                 else combined_strategy_data
-            rad_vals = (rad,)
             strat_vals = (strat,)
+            time_ind = (0,)
         else:
             time_ind = self._check_hourly(incident_irradiance, 'Shade')
+            tcon_i = time_constant * incident_irradiance.header.analysis_period.timestep
             assert isinstance(combined_strategy_data, BaseCollection), \
                 'combined_strategy_data must be a DataCollection. Got {}.'.format(
                     type(combined_strategy_data))
             assert len(combined_strategy_data) == len(pts), \
                 'combined_strategy_data length ({}) must match psychrometric chart ' \
                 'data points ({}).'.format(len(combined_strategy_data), len(pts))
-            rad_vals = (incident_irradiance[hr] for hr in time_ind)
             strat_vals = combined_strategy_data.values
 
-        # evaluate whether each point has sun, is in strategy data, and right of line
-        min_x, max_x = shade_line.min.x, shade_line.max.x
-        min_y, max_y = shade_line.min.y, shade_line.max.y
-        verts = shade_line.vertices
-        bot_x = min(verts, key=lambda v: v.y).x
-        top_x = max(verts, key=lambda v: v.y).x
+        # evaluate whether solar heat pushes each qualifying point past comfort
+        shd_bounds = self._line_bounds(shade_line)
+        comf_bounds = self._line_bounds(right_comf)
+        left_ray_x = left_comf.min.x - 10 * psy.x_dim
         vec = Vector2D(1, 0)
 
         value_list = []
-        for rad, strat, pt in zip(rad_vals, strat_vals, pts):
-            if rad > 0 and strat == 1:
-                if pt.x <= min_x:
-                    val = 0
-                elif pt.x > max_x:
-                    val = 1
-                elif pt.y > max_y:
-                    val = 1 if pt.x > top_x else 0
-                elif pt.y < min_y:
-                    val = 1 if pt.x > bot_x else 0
+        for strat, pt, hour in zip(strat_vals, pts, time_ind):
+            if strat == 1 and self._is_right_of_line(pt, shade_line, shd_bounds):
+                if is_single:
+                    solar_heat = rad * (time_constant + 1) / 2
                 else:
-                    res = shade_line.intersect_line_ray(Ray2D(pt, vec))
-                    val = 1 if not res else 0
+                    past_rad = incident_irradiance[hour - tcon_i:hour]
+                    solar_heat = sum(
+                        r * ((i + 1) / time_constant) for i, r in enumerate(past_rad))
+                if solar_heat <= 0:
+                    value_list.append(0)
+                    continue
+
+                # convert solar (and internal) delta T into a horizontal chart shift
+                solar_delta_t = solar_heat / solar_heat_capacity
+                if psy.use_ip:
+                    solar_delta_t = self.DELTA_TEMP_TYPE.to_unit(
+                        [solar_delta_t], 'dF', 'dC')[0]
+                solar_dx = solar_delta_t * psy.x_dim
+
+                internal_dx = 0
+                if bal_x is not None:
+                    if pt.y >= left_comf[0].y:
+                        comf_left_x = left_comf[0].x
+                    elif pt.y <= left_comf[-1].y:
+                        comf_left_x = left_comf[-1].x
+                    else:
+                        ints = left_comf.intersect_line_ray(
+                            Ray2D(Point2D(left_ray_x, pt.y), vec))
+                        comf_left_x = ints[0].x if ints else left_comf[-1].x
+                    if comf_left_x > bal_x:
+                        internal_dx = comf_left_x - bal_x
+
+                shifted_pt = Point2D(pt.x + internal_dx + solar_dx, pt.y)
+                val = 1 if self._is_right_of_line(
+                    shifted_pt, right_comf, comf_bounds) else 0
             else:
                 val = 0
             value_list.append(val)
@@ -1326,6 +1374,28 @@ class PolygonPMV(object):
         if pt1.x > pt2.x:
             mid_pts.reverse()
         return Polyline2D([pt1] + mid_pts + [pt2], interpolated=True)
+
+    @staticmethod
+    def _line_bounds(line):
+        """Get bounding values (min_x, max_x, min_y, max_y, bot_x, top_x) of a line."""
+        verts = line.vertices
+        bot_x = min(verts, key=lambda v: v.y).x
+        top_x = max(verts, key=lambda v: v.y).x
+        return line.min.x, line.max.x, line.min.y, line.max.y, bot_x, top_x
+
+    @staticmethod
+    def _is_right_of_line(pt, line, bounds):
+        """Return True if Point2D lies strictly to the right of a line/polyline."""
+        min_x, max_x, min_y, max_y, bot_x, top_x = bounds
+        if pt.x <= min_x:
+            return False
+        if pt.x > max_x:
+            return True
+        if pt.y > max_y:
+            return pt.x > top_x
+        if pt.y < min_y:
+            return pt.x > bot_x
+        return not line.intersect_line_ray(Ray2D(pt, Vector2D(1, 0)))
 
     @staticmethod
     def _balance_check(balance_temperature):
