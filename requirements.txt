@@ -1,1 +1,1 @@
-ladybug-core==0.45.10
+ladybug-core==0.46.0
