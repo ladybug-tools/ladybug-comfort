@@ -320,6 +320,8 @@ class AdaptiveParameter(ComfortParameter):
         self._min_operative = neutral_temperature_conditioned(
             self._cold_prevail_temp_limit, self._conditioning, self.standard) \
             - self._neutral_offset
+        if not self._standard:  # lower threshold of EN-16798 is 1 degree cooler
+            self._min_operative -= 1
 
     def __repr__(self):
         """Adaptive comfort parameters representation."""

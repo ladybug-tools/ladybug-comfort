@@ -284,9 +284,11 @@ def test_adaptive_parameter_default_en():
     assert adaptive_par.standard == 'EN-16798'
     assert adaptive_par.prevailing_temperature_method == 'RunningMean'
     assert adaptive_par.air_speed_method == 'Discrete'
+    assert adaptive_par.minimum_operative == pytest.approx(18.1, abs=1e-6)
 
     adaptive_par.set_neutral_offset_from_comfort_class(1)
     assert adaptive_par.neutral_offset == 2
+    assert adaptive_par.minimum_operative == pytest.approx(19.1, abs=1e-6)
 
 
 def test_adaptive_parameter_incorrect():
@@ -333,6 +335,17 @@ def test_comfort_check():
     adaptive_par = AdaptiveParameter()
     comf_test = adaptive_par.is_comfortable(comf_result, 3)
     assert comf_test == 1
+
+
+def test_comfort_check_en_cold_limit():
+    """Test the EN lower threshold near the cold prevailing temperature limit."""
+    adaptive_par = AdaptiveParameter(False)
+    comf_result = adaptive_comfort_en15251(10, 18.5)
+    assert adaptive_par.is_comfortable(comf_result) == 1
+    comf_result = adaptive_comfort_en15251(12, 18.9)
+    assert adaptive_par.is_comfortable(comf_result) == 1
+    comf_result = adaptive_comfort_en15251(10, 18)
+    assert adaptive_par.is_comfortable(comf_result) == 0
 
 
 def test_thermal_condition_check():
