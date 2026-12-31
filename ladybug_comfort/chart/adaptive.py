@@ -416,7 +416,7 @@ class AdaptiveChart(object):
         elif self.comfort_parameter.ashrae_or_en:
             neutral_func = neutral_temperature_ashrae55
         else:
-            neutral_func =neutral_temperature_en15251
+            neutral_func = neutral_temperature_en15251
 
         # get the beginning points
         x_val1 = self._x_range[0]
