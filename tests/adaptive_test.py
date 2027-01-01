@@ -190,6 +190,7 @@ def test_check_prevailing_temperatures_ashrae55():
     all_in_range, msg = check_prevailing_temperatures_ashrae55(prev_temps)
     assert all_in_range is True
     assert msg.startswith('All')
+    assert 'ASHRAE-55' in msg
 
     prev_temps = range(30)
     all_in_range, msg = check_prevailing_temperatures_ashrae55(prev_temps)
@@ -213,6 +214,8 @@ def test_check_prevailing_temperatures_en15251():
     all_in_range, msg = check_prevailing_temperatures_en15251(prev_temps)
     assert all_in_range is True
     assert msg.startswith('All')
+    assert 'EN-16798' in msg
+    assert 'ASHRAE' not in msg
 
     prev_temps = range(30)
     all_in_range, msg = check_prevailing_temperatures_en15251(prev_temps)
