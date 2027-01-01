@@ -579,7 +579,8 @@ def check_prevailing_temperatures_range(t_prevail, lower, upper, standard=''):
 
     # build the message
     if all_in_range is True:
-        message = 'All prevailing temperatures are within acceptable ASHRAE-55 ranges.'
+        message = 'All prevailing temperatures are within acceptable {} ' \
+            'ranges.'.format(standard)
     else:
         cold_msg = '{} prevailing temperatures are colder than the lower limit' \
             ' permitted by {} ({} C).'.format(num_cold, standard, lower)
